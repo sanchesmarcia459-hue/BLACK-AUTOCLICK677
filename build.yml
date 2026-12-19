@@ -1,0 +1,494 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Criar os arquivos do app
+        run: |
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ZeroLauncher"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.20" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.zero.painel"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.zero.painel"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+              implementation("androidx.activity:activity-compose:1.9.2")
+              implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.material3:material3")
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <queries>
+                  <package android:name="com.mojang.minecraftpe" />
+              </queries>
+
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.ZeroPainel">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".ZeroAccessibilityService"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+
+              </application>
+
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Zero Launcher</string>
+              <string name="service_description">Mostra o painel flutuante e executa toques automáticos no ponto escolhido por você. Só funciona enquanto o autoclick estiver ligado no painel.</string>
+          </resources>
+          EOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/themes.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.ZeroPainel" parent="android:Theme.Material.Light.NoActionBar" />
+          </resources>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:description="@string/service_description"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canPerformGestures="true" />
+          EOF
+          mkdir -p app/src/main/java/com/zero/painel
+          cat > app/src/main/java/com/zero/painel/MainActivity.kt <<'EOF'
+          package com.zero.painel
+
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Surface
+          import androidx.compose.material3.Text
+          import androidx.compose.material3.darkColorScheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.unit.dp
+
+          class MainActivity : ComponentActivity() {
+
+              private var serviceOn by mutableStateOf(false)
+              private var panelOn by mutableStateOf(false)
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme(
+                          colorScheme = darkColorScheme(
+                              primary = Color(0xFF8B5CF6),
+                              background = Color(0xFF0B0B0F),
+                              surface = Color(0xFF0B0B0F)
+                          )
+                      ) {
+                          Surface(modifier = Modifier.fillMaxSize()) {
+                              HomeScreen(
+                                  serviceOn = serviceOn,
+                                  panelOn = panelOn,
+                                  onOpenAccessibility = {
+                                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                  },
+                                  onLaunchGame = { launchGame() },
+                                  onTogglePanel = {
+                                      val s = ZeroAccessibilityService.instance
+                                      if (s != null) {
+                                          if (s.isPanelShown()) s.hidePanel() else s.showPanel()
+                                      }
+                                      refresh()
+                                  }
+                              )
+                          }
+                      }
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refresh()
+              }
+
+              private fun launchGame() {
+                  val intent = packageManager.getLaunchIntentForPackage("com.mojang.minecraftpe")
+                  if (intent == null) {
+                      Toast.makeText(this, "Minecraft não encontrado neste aparelho.", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  ZeroAccessibilityService.instance?.let { if (!it.isPanelShown()) it.showPanel() }
+                  startActivity(intent)
+              }
+
+              private fun refresh() {
+                  val s = ZeroAccessibilityService.instance
+                  serviceOn = s != null
+                  panelOn = s?.isPanelShown() == true
+              }
+          }
+
+          @Composable
+          private fun HomeScreen(
+              serviceOn: Boolean,
+              panelOn: Boolean,
+              onOpenAccessibility: () -> Unit,
+              onLaunchGame: () -> Unit,
+              onTogglePanel: () -> Unit
+          ) {
+              Column(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .verticalScroll(rememberScrollState())
+                      .padding(20.dp),
+                  verticalArrangement = Arrangement.spacedBy(14.dp)
+              ) {
+                  Text("Zero Launcher", style = MaterialTheme.typography.headlineMedium)
+                  Text("Abre o Minecraft com o painel de autoclick por cima.")
+
+                  Text(if (serviceOn) "Serviço de acessibilidade: ATIVO" else "Serviço de acessibilidade: DESATIVADO")
+
+                  Button(onClick = onOpenAccessibility, modifier = Modifier.fillMaxWidth()) {
+                      Text("1. Ativar serviço de acessibilidade")
+                  }
+
+                  Button(
+                      onClick = onTogglePanel,
+                      enabled = serviceOn,
+                      modifier = Modifier.fillMaxWidth()
+                  ) {
+                      Text(if (panelOn) "2. Esconder painel" else "2. Mostrar painel")
+                  }
+
+                  Button(
+                      onClick = onLaunchGame,
+                      enabled = serviceOn,
+                      modifier = Modifier.fillMaxWidth()
+                  ) {
+                      Text("3. Jogar Minecraft")
+                  }
+
+                  Text(
+                      "No Android 13 ou mais novo, se a opção estiver bloqueada: Configurações > Apps > " +
+                          "Zero Painel > menu (⋮) > Permitir configurações restritas. Depois ative o serviço de novo.",
+                      style = MaterialTheme.typography.bodySmall
+                  )
+                  Text(
+                      "O painel usa o serviço de acessibilidade apenas para mostrar a janela flutuante " +
+                          "e fazer toques no ponto que você escolher. Nada é lido da tela nem enviado para fora.",
+                      style = MaterialTheme.typography.bodySmall
+                  )
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/zero/painel
+          cat > app/src/main/java/com/zero/painel/ZeroAccessibilityService.kt <<'EOF'
+          package com.zero.painel
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.Path
+          import android.graphics.PixelFormat
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.view.accessibility.AccessibilityEvent
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          /**
+           * Hospeda o painel flutuante (janela TYPE_ACCESSIBILITY_OVERLAY, sem permissão de sobreposição)
+           * e executa os toques do autoclick com dispatchGesture.
+           */
+          class ZeroAccessibilityService : AccessibilityService() {
+
+              companion object {
+                  @Volatile
+                  var instance: ZeroAccessibilityService? = null
+                      private set
+
+                  private const val MIN_CPS = 1
+                  private const val MAX_CPS = 20
+                  private const val ACCENT = "#8B5CF6"
+                  private const val BASE_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+              }
+
+              private lateinit var wm: WindowManager
+              private val handler = Handler(Looper.getMainLooper())
+
+              private var panel: View? = null
+              private var panelParams: WindowManager.LayoutParams? = null
+              private var target: View? = null
+              private var targetParams: WindowManager.LayoutParams? = null
+              private var toggleView: TextView? = null
+              private var cpsView: TextView? = null
+              private var body: View? = null
+
+              private var clicking = false
+              private var cps = 10
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  wm = getSystemService(WindowManager::class.java)
+                  instance = this
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+              override fun onInterrupt() {
+                  setClicking(false)
+              }
+
+              override fun onUnbind(intent: Intent?): Boolean {
+                  hidePanel()
+                  instance = null
+                  return super.onUnbind(intent)
+              }
+
+              override fun onDestroy() {
+                  hidePanel()
+                  instance = null
+                  super.onDestroy()
+              }
+
+              // ---------- API usada pela MainActivity ----------
+
+              fun isPanelShown(): Boolean = panel != null
+
+              fun showPanel() {
+                  if (panel != null) return
+                  val m = resources.displayMetrics
+
+                  val tParams = overlayParams().apply {
+                      width = dp(56)
+                      height = dp(56)
+                      x = m.widthPixels / 2 - dp(28)
+                      y = m.heightPixels / 2 - dp(28)
+                  }
+                  val tView = buildTarget()
+                  makeDraggable(tView, tView, tParams)
+
+                  val pParams = overlayParams().apply {
+                      x = dp(16)
+                      y = dp(120)
+                  }
+                  val pView = buildPanel(pParams)
+
+                  wm.addView(tView, tParams)
+                  wm.addView(pView, pParams)
+                  target = tView
+                  targetParams = tParams
+                  panel = pView
+                  panelParams = pParams
+              }
+
+              fun hidePanel() {
+                  setClicking(false)
+                  panel?.let { runCatching { wm.removeView(it) } }
+                  target?.let { runCatching { wm.removeView(it) } }
+                  panel = null
+                  target = null
+                  panelParams = null
+                  targetParams = null
+                  toggleView = null
+                  cpsView = null
+                  body = null
+              }
+
+              // ---------- Autoclick ----------
+
+              private val clickRunnable = object : Runnable {
+                  override fun run() {
+                      if (!clicking) return
+                      val t = target ?: return
+                      val loc = IntArray(2)
+                      t.getLocationOnScreen(loc)
+                      val x = loc[0] + t.width / 2f
+                      val y = loc[1] + t.height / 2f
+
+                      val path = Path().apply { moveTo(x, y) }
+                      val interval = (1000L / cps).coerceAtLeast(50L)
+                      val duration = (interval / 2).coerceIn(30L, 60L)
+                      val stroke = GestureDescription.StrokeDescription(path, 0, duration)
+                      val gesture = GestureDescription.Builder().addStroke(stroke).build()
+                      dispatchGesture(gesture, null, null)
+
+                      handler.postDelayed(this, interval)
+                  }
+              }
+
+              private fun setClicking(on: Boolean) {
+                  clicking = on
+                  handler.removeCallbacks(clickRunnable)
+                  setTargetTouchable(!on)
+                  toggleView?.let {
+                      it.text = if (on) "AUTOCLICK: ON" else "AUTOCLICK: OFF"
+                      it.background = roundRect(Color.parseColor(if (on) ACCENT else "#2A2A33"), 10)
+                  }
+                  if (on && target != null) handler.post(clickRunnable)
+              }
+
+              /** Com o autoclick ligado o alvo deixa de receber toques, para o clique passar por ele. */
+              private fun setTargetTouchable(touchable: Boolean) {
+                  val v = target ?: return
+                  val p = targetParams ?: return
+                  p.flags = if (touchable) BASE_FLAGS else BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                  runCatching { wm.updateViewLayout(v, p) }
+              }
+
+              private fun changeCps(delta: Int) {
+                  cps = (cps + delta).coerceIn(MIN_CPS, MAX_CPS)
+                  cpsView?.text = "CPS: $cps"
+              }
+
+              // ---------- Construção das views ----------
+
+              private fun overlayParams() = WindowManager.LayoutParams(
+                  WindowManager.LayoutParams.WRAP_CONTENT,
+                  WindowManager.LayoutParams.WRAP_CONTENT,
+                  WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                  BASE_FLAGS,
+                  PixelFormat.TRANSLUCENT
+              ).apply { gravity = Gravity.TOP or Gravity.START }
+
+              private fun buildTarget(): View = TextView(this).apply {
+                  text = "+"
+                  textSize = 22f
+                  gravity = Gravity.CENTER
+                  setTextColor(Color.WHITE)
+                  background = GradientDrawable().apply {
+                      shape = GradientDrawable.OVAL
+                      setColor(Color.parseColor("#338B5CF6"))
+                      setStroke(dp(3), Color.parseColor(ACCENT))
+                  }
+              }
+
+              private fun buildPanel(params: WindowManager.LayoutParams): View {
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      background = roundRect(Color.parseColor("#EE0B0B0F"), 14, Color.parseColor(ACCENT))
+          
